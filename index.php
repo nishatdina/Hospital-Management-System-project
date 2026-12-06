@@ -1,186 +1,175 @@
 <?php
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
-requireAccess('patients');
+requireAccess('prescriptions', 'view');
 
 $pdo = db();
 $search = clean($_GET['search'] ?? '');
-$statusFilter = clean($_GET['status'] ?? '');
-$baseUrl = BASE_URL . '/modules/patients/index.php';
+$baseUrl = BASE_URL . '/modules/prescriptions/index.php';
 
-$where = " WHERE 1=1";
-$params = [];
+$where = " WHERE 1=1"; $params = [];
+if (currentUser('role') === 'doctor') {
+    $where .= " AND pr.doctor_id = :did";
+    $params[':did'] = (int) currentUser('doctor_id');
+}
 if ($search !== '') {
-    $where .= " AND (name LIKE :s OR patient_code LIKE :s2 OR phone LIKE :s3 OR email LIKE :s4)";
+    $where .= " AND (pr.prescription_code LIKE :s OR pr.diagnosis LIKE :s2 OR p.name LIKE :s3 OR d.name LIKE :s4)";
     $params[':s'] = $params[':s2'] = $params[':s3'] = $params[':s4'] = '%' . $search . '%';
 }
-if ($statusFilter !== '') {
-    $where .= " AND status = :st";
-    $params[':st'] = $statusFilter;
+$countStmt = $pdo->prepare("SELECT COUNT(*) FROM prescriptions pr JOIN patients p ON p.id=pr.patient_id JOIN doctors d ON d.id=pr.doctor_id $where");
+$countStmt->execute($params); $total = (int) $countStmt->fetchColumn();
+$page = max(1, (int) ($_GET['page'] ?? 1)); $paging = paginate($page, 10, $total);
+
+$sql = "SELECT pr.*, p.name AS patient_name, p.patient_code, d.name AS doctor_name FROM prescriptions pr JOIN patients p ON p.id=pr.patient_id JOIN doctors d ON d.id=pr.doctor_id $where ORDER BY pr.created_at DESC LIMIT {$paging['limit']} OFFSET {$paging['offset']}";
+$stmt = $pdo->prepare($sql); $stmt->execute($params); $prescriptions = $stmt->fetchAll();
+
+// Load medicines for the listed prescriptions (grouped)
+$medMap = [];
+if ($prescriptions) {
+    $ids = array_column($prescriptions, 'id');
+    $in = implode(',', array_fill(0, count($ids), '?'));
+    $mStmt = $pdo->prepare("SELECT * FROM prescription_medicines WHERE prescription_id IN ($in)");
+    $mStmt->execute($ids); $meds = $mStmt->fetchAll();
+    foreach ($meds as $m) { $medMap[$m['prescription_id']][] = $m; }
 }
 
-$countStmt = $pdo->prepare("SELECT COUNT(*) FROM patients $where");
-$countStmt->execute($params);
-$total = (int) $countStmt->fetchColumn();
+$patients = $pdo->query("SELECT id, patient_code, name FROM patients WHERE status='active' ORDER BY name")->fetchAll();
+$doctors = $pdo->query("SELECT id, doctor_code, name FROM doctors WHERE status='active' ORDER BY name")->fetchAll();
+$appts = $pdo->query("SELECT a.id, a.appointment_code, p.name AS patient_name FROM appointments a JOIN patients p ON p.id=a.patient_id ORDER BY a.appointment_date DESC LIMIT 50")->fetchAll();
 
-$page = max(1, (int) ($_GET['page'] ?? 1));
-$paging = paginate($page, 10, $total);
+$canEdit = hasAccess('prescriptions', 'edit');
+$canDelete = hasAccess('prescriptions', 'delete');
+$currentDoctorId = (int) currentUser('doctor_id');
 
-$sql = "SELECT * FROM patients $where ORDER BY created_at DESC LIMIT {$paging['limit']} OFFSET {$paging['offset']}";
-$stmt = $pdo->prepare($sql);
-$stmt->execute($params);
-$patients = $stmt->fetchAll();
-
-$canEdit = hasAccess('patients', 'edit');
-$canDelete = hasAccess('patients', 'delete');
-
-$pageTitle = 'Patient Management';
-$activeMenu = 'patients';
+$pageTitle = 'Prescription Management';
+$activeMenu = 'prescriptions';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
     <div></div>
-    <?php if (hasAccess('patients', 'create')): ?>
-    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#patientModal" onclick="resetPatientModal()">
-        <i class="fas fa-plus me-2"></i>Add Patient
-    </button>
+    <?php if (hasAccess('prescriptions','create')): ?>
+    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#rxModal" onclick="resetRxModal()"><i class="fas fa-plus me-2"></i>New Prescription</button>
     <?php endif; ?>
 </div>
 
 <form class="filter-bar" method="get" action="<?= $baseUrl ?>">
-    <div class="search-box">
-        <i class="fas fa-magnifying-glass"></i>
-        <input type="text" class="form-control" name="search" value="<?= e($search) ?>" placeholder="Search name, code, phone, email...">
-    </div>
-    <select class="form-select" name="status" style="max-width:170px;">
-        <option value="">All Statuses</option>
-        <option value="active" <?= $statusFilter === 'active' ? 'selected' : '' ?>>Active</option>
-        <option value="inactive" <?= $statusFilter === 'inactive' ? 'selected' : '' ?>>Inactive</option>
-    </select>
+    <div class="search-box"><i class="fas fa-magnifying-glass"></i><input type="text" class="form-control" name="search" value="<?= e($search) ?>" placeholder="Search code, diagnosis, patient, doctor..."></div>
     <button class="btn btn-soft" type="submit"><i class="fas fa-filter me-1"></i>Filter</button>
-    <?php if ($search || $statusFilter): ?>
-    <a href="<?= $baseUrl ?>" class="btn btn-light"><i class="fas fa-rotate me-1"></i>Reset</a>
-    <?php endif; ?>
-    <span class="ms-auto text-muted small"><?= $total ?> patient(s) found</span>
+    <?php if ($search): ?><a href="<?= $baseUrl ?>" class="btn btn-light"><i class="fas fa-rotate me-1"></i>Reset</a><?php endif; ?>
+    <span class="ms-auto text-muted small"><?= $total ?> prescription(s)</span>
 </form>
 
-<div class="card table-card fade-in">
-    <div class="card-body p-0">
-        <div class="table-responsive">
-            <table class="table table-hover align-middle mb-0">
-                <thead><tr>
-                    <th>Code</th><th>Name</th><th>Age</th><th>Gender</th><th>Phone</th><th>Blood</th><th>Status</th><th class="text-end">Actions</th>
-                </tr></thead>
-                <tbody>
-                <?php if ($patients): foreach ($patients as $p): ?>
-                    <tr>
-                        <td><span class="fw-semibold text-primary"><?= e($p['patient_code']) ?></span></td>
-                        <td>
-                            <div class="d-flex align-items-center gap-2">
-                                <span class="avatar-chip"><?= strtoupper(substr($p['name'], 0, 1)) ?></span>
-                                <div><?= e($p['name']) ?><br><small class="text-muted"><?= e($p['email']) ?></small></div>
-                            </div>
-                        </td>
-                        <td><?= e($p['age']) ?></td>
-                        <td><?= e($p['gender']) ?></td>
-                        <td><?= e($p['phone']) ?></td>
-                        <td><span class="badge bg-light text-dark"><?= e($p['blood_group']) ?></span></td>
-                        <td><span class="badge <?= $p['status'] === 'active' ? 'bg-success' : 'bg-secondary' ?>"><?= ucfirst(e($p['status'])) ?></span></td>
-                        <td class="text-end">
-                            <a href="<?= BASE_URL ?>/modules/patients/view.php?id=<?= $p['id'] ?>" class="btn btn-action btn-icon" title="View"><i class="fas fa-eye"></i></a>
-                            <?php if ($canEdit): ?>
-                            <button class="btn btn-action btn-icon" title="Edit"
-                                data-bs-toggle="modal" data-bs-target="#patientModal"
-                                data-id="<?= $p['id'] ?>" data-code="<?= e($p['patient_code']) ?>"
-                                data-name="<?= e($p['name']) ?>" data-age="<?= e($p['age']) ?>"
-                                data-gender="<?= e($p['gender']) ?>" data-phone="<?= e($p['phone']) ?>"
-                                data-email="<?= e($p['email']) ?>" data-address="<?= e($p['address']) ?>"
-                                data-blood="<?= e($p['blood_group']) ?>" data-emergency="<?= e($p['emergency_contact']) ?>"
-                                data-notes="<?= e($p['notes']) ?>" data-status="<?= e($p['status']) ?>"
-                                onclick="fillPatientModal(this)"><i class="fas fa-pen"></i></button>
-                            <?php endif; ?>
-                            <?php if ($canDelete): ?>
-                            <button class="btn btn-action btn-icon danger" title="Delete"
-                                data-delete-url="<?= BASE_URL ?>/modules/patients/delete.php?id=<?= $p['id'] ?>"
-                                data-delete-name="<?= e($p['name']) ?>"><i class="fas fa-trash"></i></button>
-                            <?php endif; ?>
-                        </td>
-                    </tr>
-                <?php endforeach; else: ?>
-                    <tr><td colspan="8" class="empty-state"><i class="fas fa-user-injured d-block mb-2" style="font-size:2.4rem"></i>No patients found. Click "Add Patient" to create one.</td></tr>
-                <?php endif; ?>
-                </tbody>
-            </table>
-        </div>
-    </div>
-</div>
-<div class="mt-3"><?= paginationLinks($paging, $baseUrl . '?search=' . urlencode($search) . '&status=' . urlencode($statusFilter)) ?></div>
+<div class="card table-card fade-in"><div class="card-body p-0">
+    <div class="table-responsive"><table class="table table-hover align-middle mb-0">
+        <thead><tr><th>Code</th><th>Patient</th><th>Doctor</th><th>Diagnosis</th><th>Medicines</th><th>Date</th><th class="text-end">Actions</th></tr></thead>
+        <tbody>
+        <?php if ($prescriptions): foreach ($prescriptions as $r): ?>
+            <tr>
+                <td><span class="fw-semibold text-primary"><?= e($r['prescription_code']) ?></span></td>
+                <td><?= e($r['patient_name']) ?><br><small class="text-muted"><?= e($r['patient_code']) ?></small></td>
+                <td><?= e($r['doctor_name']) ?></td>
+                <td><?= e($r['diagnosis']) ?></td>
+                <td><span class="badge bg-light text-dark"><?= count($medMap[$r['id']] ?? 0) ?> item(s)</span></td>
+                <td><?= formatDate($r['created_at']) ?></td>
+                <td class="text-end">
+                    <a href="<?= BASE_URL ?>/modules/prescriptions/view.php?id=<?= $r['id'] ?>" class="btn btn-action btn-icon" title="View / Print"><i class="fas fa-eye"></i></a>
+                    <?php if ($canEdit): ?>
+                    <button class="btn btn-action btn-icon" title="Edit" data-bs-toggle="modal" data-bs-target="#rxModal"
+                        data-id="<?= $r['id'] ?>" data-patient="<?= e($r['patient_id']) ?>" data-doctor="<?= e($r['doctor_id']) ?>"
+                        data-appt="<?= e($r['appointment_id']) ?>" data-diagnosis="<?= e($r['diagnosis']) ?>" data-notes="<?= e($r['notes']) ?>"
+                        data-medicines="<?= htmlspecialchars(json_encode($medMap[$r['id']] ?? []), ENT_QUOTES) ?>" onclick="fillRxModal(this)"><i class="fas fa-pen"></i></button>
+                    <?php endif; ?>
+                    <?php if ($canDelete): ?>
+                    <button class="btn btn-action btn-icon danger" title="Delete" data-delete-url="<?= BASE_URL ?>/modules/prescriptions/delete.php?id=<?= $r['id'] ?>" data-delete-name="<?= e($r['prescription_code']) ?>"><i class="fas fa-trash"></i></button>
+                    <?php endif; ?>
+                </td>
+            </tr>
+        <?php endforeach; else: ?>
+            <tr><td colspan="7" class="empty-state"><i class="fas fa-prescription-bottle-medical d-block mb-2" style="font-size:2.4rem"></i>No prescriptions found.</td></tr>
+        <?php endif; ?>
+        </tbody>
+    </table></div>
+</div></div>
+<div class="mt-3"><?= paginationLinks($paging, $baseUrl . '?search=' . urlencode($search)) ?></div>
 
-<!-- Add / Edit Modal -->
-<div class="modal fade" id="patientModal" tabindex="-1">
-    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+<div class="modal fade" id="rxModal" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
-            <form method="post" action="<?= BASE_URL ?>/modules/patients/save.php">
+            <form method="post" action="<?= BASE_URL ?>/modules/prescriptions/save.php" id="rxForm">
                 <?= csrfField() ?>
-                <input type="hidden" name="id" id="p_id">
-                <div class="modal-header">
-                    <h5 class="modal-title" id="p_title"><i class="fas fa-user-injured me-2 text-primary"></i>Add Patient</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <div class="row g-3">
-                        <div class="col-md-6"><label class="form-label">Full Name *</label><input type="text" class="form-control" name="name" id="p_name" required></div>
-                        <div class="col-md-3"><label class="form-label">Age</label><input type="number" class="form-control" name="age" id="p_age" min="0" max="150"></div>
-                        <div class="col-md-3"><label class="form-label">Gender</label>
-                            <select class="form-select" name="gender" id="p_gender">
-                                <option value="Male">Male</option><option value="Female">Female</option><option value="Other">Other</option>
-                            </select>
-                        </div>
-                        <div class="col-md-6"><label class="form-label">Phone *</label><input type="text" class="form-control" name="phone" id="p_phone" required></div>
-                        <div class="col-md-6"><label class="form-label">Email</label><input type="email" class="form-control" name="email" id="p_email"></div>
-                        <div class="col-md-4"><label class="form-label">Blood Group</label>
-                            <select class="form-select" name="blood_group" id="p_blood">
-                                <?php foreach (['A+','A-','B+','B-','AB+','AB-','O+','O-','Unknown'] as $bg): ?><option value="<?= $bg ?>"><?= $bg ?></option><?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="col-md-4"><label class="form-label">Emergency Contact</label><input type="text" class="form-control" name="emergency_contact" id="p_emergency"></div>
-                        <div class="col-md-4"><label class="form-label">Status</label>
-                            <select class="form-select" name="status" id="p_status"><option value="active">Active</option><option value="inactive">Inactive</option></select>
-                        </div>
-                        <div class="col-12"><label class="form-label">Address</label><textarea class="form-control" name="address" id="p_address" rows="2"></textarea></div>
-                        <div class="col-12"><label class="form-label">Notes</label><textarea class="form-control" name="notes" id="p_notes" rows="2"></textarea></div>
+                <input type="hidden" name="id" id="rx_id">
+                <div class="modal-header"><h5 class="modal-title" id="rx_title"><i class="fas fa-prescription-bottle-medical me-2 text-primary"></i>New Prescription</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <div class="modal-body"><div class="row g-3">
+                    <div class="col-md-4"><label class="form-label">Patient *</label>
+                        <select class="form-select" name="patient_id" id="rx_patient" required>
+                            <option value="">Select patient...</option>
+                            <?php foreach ($patients as $p): ?><option value="<?= $p['id'] ?>"><?= e($p['patient_code'].' - '.$p['name']) ?></option><?php endforeach; ?>
+                        </select>
                     </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-primary"><i class="fas fa-save me-2"></i>Save Patient</button>
-                </div>
+                    <div class="col-md-4"><label class="form-label">Doctor *</label>
+                        <select class="form-select" name="doctor_id" id="rx_doctor" required>
+                            <option value="">Select doctor...</option>
+                            <?php foreach ($doctors as $d): ?><option value="<?= $d['id'] ?>"><?= e($d['doctor_code'].' - '.$d['name']) ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-md-4"><label class="form-label">Appointment</label>
+                        <select class="form-select" name="appointment_id" id="rx_appt"><option value="">None</option>
+                            <?php foreach ($appts as $a): ?><option value="<?= $a['id'] ?>"><?= e($a['appointment_code'].' - '.$a['patient_name']) ?></option><?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-md-6"><label class="form-label">Diagnosis</label><input type="text" class="form-control" name="diagnosis" id="rx_diagnosis"></div>
+                    <div class="col-md-6"><label class="form-label">Notes</label><input type="text" class="form-control" name="notes" id="rx_notes"></div>
+                    <div class="col-12">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <label class="form-label mb-0"><i class="fas fa-pills text-primary me-1"></i>Medicines</label>
+                            <button type="button" class="btn btn-soft btn-sm" onclick="addMedRow()"><i class="fas fa-plus me-1"></i>Add Medicine</button>
+                        </div>
+                        <div class="table-responsive"><table class="table table-bordered align-middle" id="medTable">
+                            <thead class="table-light"><tr><th>Medicine Name</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Instructions</th><th style="width:40px"></th></tr></thead>
+                            <tbody id="medBody"></tbody>
+                        </table></div>
+                    </div>
+                </div></div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary"><i class="fas fa-save me-2"></i>Save Prescription</button></div>
             </form>
         </div>
     </div>
 </div>
 
 <script>
-function resetPatientModal() {
-    document.getElementById('p_title').innerHTML = '<i class="fas fa-user-injured me-2 text-primary"></i>Add Patient';
-    ['p_id','p_name','p_age','p_phone','p_email','p_address','p_emergency','p_notes'].forEach(function(id){ document.getElementById(id).value=''; });
-    document.getElementById('p_gender').value='Male';
-    document.getElementById('p_blood').value='Unknown';
-    document.getElementById('p_status').value='active';
+function medRowHtml(vals){
+    vals = vals || {name:'',dosage:'',frequency:'',duration:'',instructions:''};
+    return '<tr>' +
+        '<td><input type="text" class="form-control form-control-sm" name="medicine_name[]" value="'+escAttr(vals.name)+'" placeholder="e.g. Paracetamol" required></td>' +
+        '<td><input type="text" class="form-control form-control-sm" name="dosage[]" value="'+escAttr(vals.dosage)+'" placeholder="500 mg"></td>' +
+        '<td><input type="text" class="form-control form-control-sm" name="frequency[]" value="'+escAttr(vals.frequency)+'" placeholder="3x daily"></td>' +
+        '<td><input type="text" class="form-control form-control-sm" name="duration[]" value="'+escAttr(vals.duration)+'" placeholder="5 days"></td>' +
+        '<td><input type="text" class="form-control form-control-sm" name="instructions[]" value="'+escAttr(vals.instructions)+'" placeholder="After meals"></td>' +
+        '<td><button type="button" class="btn btn-action btn-icon danger" onclick="this.closest(\'tr\').remove()"><i class="fas fa-xmark"></i></button></td>' +
+        '</tr>';
 }
-function fillPatientModal(btn) {
-    document.getElementById('p_title').innerHTML = '<i class="fas fa-pen me-2 text-primary"></i>Edit Patient';
-    document.getElementById('p_id').value = btn.dataset.id;
-    document.getElementById('p_name').value = btn.dataset.name;
-    document.getElementById('p_age').value = btn.dataset.age;
-    document.getElementById('p_gender').value = btn.dataset.gender;
-    document.getElementById('p_phone').value = btn.dataset.phone;
-    document.getElementById('p_email').value = btn.dataset.email;
-    document.getElementById('p_address').value = btn.dataset.address;
-    document.getElementById('p_blood').value = btn.dataset.blood;
-    document.getElementById('p_emergency').value = btn.dataset.emergency;
-    document.getElementById('p_notes').value = btn.dataset.notes;
-    document.getElementById('p_status').value = btn.dataset.status;
+function escAttr(s){var d=document.createElement('div');d.textContent=s==null?'':s;return d.innerHTML;}
+function addMedRow(vals){document.getElementById('medBody').insertAdjacentHTML('beforeend', medRowHtml(vals));}
+function resetRxModal(){
+    document.getElementById('rx_title').innerHTML='<i class="fas fa-prescription-bottle-medical me-2 text-primary"></i>New Prescription';
+    document.getElementById('rx_id').value='';document.getElementById('rx_patient').value='';
+    document.getElementById('rx_doctor').value='<?= $currentDoctorId ?: '' ?>';
+    document.getElementById('rx_appt').value='';document.getElementById('rx_diagnosis').value='';document.getElementById('rx_notes').value='';
+    document.getElementById('medBody').innerHTML='';addMedRow();
 }
+function fillRxModal(b){
+    document.getElementById('rx_title').innerHTML='<i class="fas fa-pen me-2 text-primary"></i>Edit Prescription';
+    document.getElementById('rx_id').value=b.dataset.id;
+    document.getElementById('rx_patient').value=b.dataset.patient;
+    document.getElementById('rx_doctor').value=b.dataset.doctor;
+    document.getElementById('rx_appt').value=b.dataset.appt;
+    document.getElementById('rx_diagnosis').value=b.dataset.diagnosis;
+    document.getElementById('rx_notes').value=b.dataset.notes;
+    document.getElementById('medBody').innerHTML='';
+    try{var meds=JSON.parse(b.dataset.medicines||'[]');}catch(e){meds=[]}
+    if(!meds.length){addMedRow();} else { meds.forEach(function(m){addMedRow({name:m.medicine_name,dosage:m.dosage,frequency:m.frequency,duration:m.duration,instructions:m.instructions});}); }
+}
+// ensure at least one row on first open
+document.addEventListener('DOMContentLoaded',function(){if(!document.getElementById('medBody').children.length)addMedRow();});
 </script>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>
