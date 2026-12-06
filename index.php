@@ -1,133 +1,142 @@
 <?php
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
-requireAccess('doctors');
+requireAccess('medical_records');
 
 $pdo = db();
 $search = clean($_GET['search'] ?? '');
-$deptFilter = clean($_GET['department'] ?? '');
-$baseUrl = BASE_URL . '/modules/doctors/index.php';
+$baseUrl = BASE_URL . '/modules/medical_records/index.php';
 
-$where = " WHERE 1=1";
-$params = [];
+$where = " WHERE 1=1"; $params = [];
+if (currentUser('role') === 'doctor') {
+    $where .= " AND mr.doctor_id = :did";
+    $params[':did'] = (int) currentUser('doctor_id');
+}
 if ($search !== '') {
-    $where .= " AND (name LIKE :s OR doctor_code LIKE :s2 OR specialization LIKE :s3 OR email LIKE :s4)";
+    $where .= " AND (mr.record_code LIKE :s OR mr.diagnosis LIKE :s2 OR p.name LIKE :s3 OR d.name LIKE :s4)";
     $params[':s'] = $params[':s2'] = $params[':s3'] = $params[':s4'] = '%' . $search . '%';
 }
-if ($deptFilter !== '') { $where .= " AND department = :d"; $params[':d'] = $deptFilter; }
-
-$countStmt = $pdo->prepare("SELECT COUNT(*) FROM doctors $where");
+$countStmt = $pdo->prepare("SELECT COUNT(*) FROM medical_records mr JOIN patients p ON p.id=mr.patient_id JOIN doctors d ON d.id=mr.doctor_id $where");
 $countStmt->execute($params); $total = (int) $countStmt->fetchColumn();
-$page = max(1, (int) ($_GET['page'] ?? 1));
-$paging = paginate($page, 9, $total);
+$page = max(1, (int) ($_GET['page'] ?? 1)); $paging = paginate($page, 10, $total);
 
-$sql = "SELECT * FROM doctors $where ORDER BY created_at DESC LIMIT {$paging['limit']} OFFSET {$paging['offset']}";
-$stmt = $pdo->prepare($sql); $stmt->execute($params);
-$doctors = $stmt->fetchAll();
-$departments = $pdo->query("SELECT DISTINCT department FROM doctors WHERE department IS NOT NULL AND department<>'' ORDER BY department")->fetchAll(PDO::FETCH_COLUMN);
+$sql = "SELECT mr.*, p.name AS patient_name, p.patient_code, d.name AS doctor_name FROM medical_records mr JOIN patients p ON p.id=mr.patient_id JOIN doctors d ON d.id=mr.doctor_id $where ORDER BY mr.created_at DESC LIMIT {$paging['limit']} OFFSET {$paging['offset']}";
+$stmt = $pdo->prepare($sql); $stmt->execute($params); $records = $stmt->fetchAll();
 
-$canEdit = hasAccess('doctors', 'edit');
-$canDelete = hasAccess('doctors', 'delete');
+$patients = $pdo->query("SELECT id, patient_code, name FROM patients WHERE status='active' ORDER BY name")->fetchAll();
+$doctors = $pdo->query("SELECT id, doctor_code, name FROM doctors WHERE status='active' ORDER BY name")->fetchAll();
 
-$pageTitle = 'Doctor Management';
-$activeMenu = 'doctors';
+$canEdit = hasAccess('medical_records', 'edit');
+$canDelete = hasAccess('medical_records', 'delete');
+$currentDoctorId = (int) currentUser('doctor_id');
+
+// Doctors manage only their own records: lock the doctor field to themselves
+// so any record they save always shows up in their (scoped) list after refresh.
+$isDoctor = currentUser('role') === 'doctor';
+$doctorOptions = '<option value="">Select doctor...</option>';
+$doctorLocked = false;
+if ($isDoctor) {
+    foreach ($doctors as $doc) {
+        if ((int) $doc['id'] === $currentDoctorId) {
+            $doctorOptions = '<option value="' . e($doc['id']) . '" selected>' . e($doc['doctor_code'] . ' - ' . $doc['name']) . '</option>';
+            $doctorLocked = true;
+            break;
+        }
+    }
+}
+if (!$doctorLocked) {
+    foreach ($doctors as $doc) {
+        $doctorOptions .= '<option value="' . e($doc['id']) . '">' . e($doc['doctor_code'] . ' - ' . $doc['name']) . '</option>';
+    }
+}
+
+$pageTitle = 'Medical Records';
+$activeMenu = 'medical_records';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
     <div></div>
-    <?php if (hasAccess('doctors','create')): ?>
-    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#doctorModal" onclick="resetDoctorModal()"><i class="fas fa-plus me-2"></i>Add Doctor</button>
+    <?php if (hasAccess('medical_records','create')): ?>
+    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#mrModal" onclick="resetMrModal()"><i class="fas fa-plus me-2"></i>Add Medical Record</button>
     <?php endif; ?>
 </div>
 
 <form class="filter-bar" method="get" action="<?= $baseUrl ?>">
-    <div class="search-box"><i class="fas fa-magnifying-glass"></i><input type="text" class="form-control" name="search" value="<?= e($search) ?>" placeholder="Search name, code, specialization..."></div>
-    <select class="form-select" name="department" style="max-width:190px;">
-        <option value="">All Departments</option>
-        <?php foreach ($departments as $d): ?><option value="<?= e($d) ?>" <?= $deptFilter === $d ? 'selected' : '' ?>><?= e($d) ?></option><?php endforeach; ?>
-    </select>
+    <div class="search-box"><i class="fas fa-magnifying-glass"></i><input type="text" class="form-control" name="search" value="<?= e($search) ?>" placeholder="Search code, diagnosis, patient, doctor..."></div>
     <button class="btn btn-soft" type="submit"><i class="fas fa-filter me-1"></i>Filter</button>
-    <?php if ($search || $deptFilter): ?><a href="<?= $baseUrl ?>" class="btn btn-light"><i class="fas fa-rotate me-1"></i>Reset</a><?php endif; ?>
-    <span class="ms-auto text-muted small"><?= $total ?> doctor(s) found</span>
+    <?php if ($search): ?><a href="<?= $baseUrl ?>" class="btn btn-light"><i class="fas fa-rotate me-1"></i>Reset</a><?php endif; ?>
+    <span class="ms-auto text-muted small"><?= $total ?> record(s)</span>
 </form>
 
-<div class="row g-3">
-<?php if ($doctors): foreach ($doctors as $d): ?>
-    <div class="col-md-6 col-xl-4">
-        <div class="card h-100 fade-in">
-            <div class="card-body">
-                <div class="d-flex align-items-start gap-3">
-                    <div class="rounded-circle flex-shrink-0" style="width:54px;height:54px;background:linear-gradient(135deg,#2dd4bf,#17c3b2);color:#fff;display:grid;place-items:center;font-size:1.2rem;font-weight:700;"><?= strtoupper(substr($d['name'],0,1)) ?></div>
-                    <div class="flex-grow-1 min-w-0">
-                        <h5 class="mb-0 fw-bold text-truncate"><?= e($d['name']) ?></h5>
-                        <small class="text-muted"><?= e($d['qualification']) ?></small>
-                        <div class="mt-1"><?= availabilityBadge($d['availability']) ?></div>
-                    </div>
-                </div>
-                <hr>
-                <div class="small">
-                    <div class="d-flex mb-1"><i class="fas fa-stethoscope me-2 text-muted w-4"></i><span><?= e($d['specialization']) ?></span></div>
-                    <div class="d-flex mb-1"><i class="fas fa-hospital me-2 text-muted w-4"></i><span><?= e($d['department']) ?></span></div>
-                    <div class="d-flex mb-1"><i class="fas fa-phone me-2 text-muted w-4"></i><span><?= e($d['phone']) ?></span></div>
-                    <div class="d-flex"><i class="fas fa-envelope me-2 text-muted w-4"></i><span class="text-truncate"><?= e($d['email']) ?></span></div>
-                </div>
-            </div>
-            <div class="card-footer bg-transparent d-flex justify-content-between">
-                <a href="<?= BASE_URL ?>/modules/doctors/view.php?id=<?= $d['id'] ?>" class="btn btn-soft btn-sm"><i class="fas fa-eye me-1"></i>View</a>
-                <div>
+<div class="card table-card fade-in"><div class="card-body p-0">
+    <div class="table-responsive"><table class="table table-hover align-middle mb-0">
+        <thead><tr><th>Code</th><th>Patient</th><th>Doctor</th><th>Diagnosis</th><th>Allergies</th><th>Date</th><th class="text-end">Actions</th></tr></thead>
+        <tbody>
+        <?php if ($records): foreach ($records as $r): ?>
+            <tr>
+                <td><span class="fw-semibold text-primary"><?= e($r['record_code']) ?></span></td>
+                <td><?= e($r['patient_name']) ?><br><small class="text-muted"><?= e($r['patient_code']) ?></small></td>
+                <td><?= e($r['doctor_name']) ?></td>
+                <td><?= e($r['diagnosis']) ?></td>
+                <td><?= e($r['allergies'] ?: '-') ?></td>
+                <td><?= formatDate($r['created_at']) ?></td>
+                <td class="text-end">
+                    <a href="<?= BASE_URL ?>/modules/medical_records/view.php?id=<?= $r['id'] ?>" class="btn btn-action btn-icon" title="View"><i class="fas fa-eye"></i></a>
                     <?php if ($canEdit): ?>
-                    <button class="btn btn-action btn-icon" title="Edit" data-bs-toggle="modal" data-bs-target="#doctorModal"
-                        data-id="<?= $d['id'] ?>" data-name="<?= e($d['name']) ?>" data-qualification="<?= e($d['qualification']) ?>"
-                        data-specialization="<?= e($d['specialization']) ?>" data-department="<?= e($d['department']) ?>"
-                        data-phone="<?= e($d['phone']) ?>" data-email="<?= e($d['email']) ?>" data-address="<?= e($d['address']) ?>"
-                        data-availability="<?= e($d['availability']) ?>" data-status="<?= e($d['status']) ?>" onclick="fillDoctorModal(this)"><i class="fas fa-pen"></i></button>
+                    <button class="btn btn-action btn-icon" title="Edit" data-bs-toggle="modal" data-bs-target="#mrModal"
+                        data-id="<?= $r['id'] ?>" data-patient="<?= e($r['patient_id']) ?>" data-doctor="<?= e($r['doctor_id']) ?>"
+                        data-diagnosis="<?= e($r['diagnosis']) ?>" data-symptoms="<?= e($r['symptoms']) ?>" data-treatment="<?= e($r['treatment']) ?>"
+                        data-allergies="<?= e($r['allergies']) ?>" data-previous="<?= e($r['previous_diseases']) ?>" data-examination="<?= e($r['examination_notes']) ?>"
+                        onclick="fillMrModal(this)"><i class="fas fa-pen"></i></button>
                     <?php endif; ?>
                     <?php if ($canDelete): ?>
-                    <button class="btn btn-action btn-icon danger" title="Delete" data-delete-url="<?= BASE_URL ?>/modules/doctors/delete.php?id=<?= $d['id'] ?>" data-delete-name="<?= e($d['name']) ?>"><i class="fas fa-trash"></i></button>
+                    <button class="btn btn-action btn-icon danger" title="Delete" data-delete-url="<?= BASE_URL ?>/modules/medical_records/delete.php?id=<?= $r['id'] ?>" data-delete-name="<?= e($r['record_code']) ?>"><i class="fas fa-trash"></i></button>
                     <?php endif; ?>
-                </div>
-            </div>
-        </div>
-    </div>
-<?php endforeach; else: ?>
-    <div class="col-12"><div class="card"><div class="card-body empty-state"><i class="fas fa-user-doctor d-block mb-2" style="font-size:2.4rem"></i>No doctors found.</div></div></div>
-<?php endif; ?>
-</div>
-<div class="mt-3"><?= paginationLinks($paging, $baseUrl . '?search=' . urlencode($search) . '&department=' . urlencode($deptFilter)) ?></div>
+                </td>
+            </tr>
+        <?php endforeach; else: ?>
+            <tr><td colspan="7" class="empty-state"><i class="fas fa-file-medical d-block mb-2" style="font-size:2.4rem"></i>No medical records found.</td></tr>
+        <?php endif; ?>
+        </tbody>
+    </table></div>
+</div></div>
+<div class="mt-3"><?= paginationLinks($paging, $baseUrl . '?search=' . urlencode($search)) ?></div>
 
-<div class="modal fade" id="doctorModal" tabindex="-1">
+<div class="modal fade" id="mrModal" tabindex="-1">
     <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
-            <form method="post" action="<?= BASE_URL ?>/modules/doctors/save.php">
+            <form method="post" action="<?= BASE_URL ?>/modules/medical_records/save.php">
                 <?= csrfField() ?>
-                <input type="hidden" name="id" id="d_id">
-                <div class="modal-header"><h5 class="modal-title" id="d_title"><i class="fas fa-user-doctor me-2 text-primary"></i>Add Doctor</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <input type="hidden" name="id" id="m_id">
+                <div class="modal-header"><h5 class="modal-title" id="m_title"><i class="fas fa-file-medical me-2 text-primary"></i>Add Medical Record</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body"><div class="row g-3">
-                    <div class="col-md-6"><label class="form-label">Full Name *</label><input type="text" class="form-control" name="name" id="d_name" required></div>
-                    <div class="col-md-6"><label class="form-label">Qualification</label><input type="text" class="form-control" name="qualification" id="d_qualification" placeholder="MBBS, MD..."></div>
-                    <div class="col-md-6"><label class="form-label">Specialization</label><input type="text" class="form-control" name="specialization" id="d_specialization" list="specList" placeholder="Cardiology"></div>
-                    <div class="col-md-6"><label class="form-label">Department</label><input type="text" class="form-control" name="department" id="d_department" placeholder="Cardiology"></div>
-                    <div class="col-md-6"><label class="form-label">Phone *</label><input type="text" class="form-control" name="phone" id="d_phone" required></div>
-                    <div class="col-md-6"><label class="form-label">Email</label><input type="email" class="form-control" name="email" id="d_email"></div>
-                    <div class="col-md-6"><label class="form-label">Availability</label>
-                        <select class="form-select" name="availability" id="d_availability">
-                            <option value="available">Available</option><option value="unavailable">Unavailable</option><option value="on_leave">On Leave</option>
+                    <div class="col-md-6"><label class="form-label">Patient *</label>
+                        <select class="form-select" name="patient_id" id="m_patient" required>
+                            <option value="">Select patient...</option>
+                            <?php foreach ($patients as $p): ?><option value="<?= $p['id'] ?>"><?= e($p['patient_code'].' - '.$p['name']) ?></option><?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="col-md-6"><label class="form-label">Status</label>
-                        <select class="form-select" name="status" id="d_status"><option value="active">Active</option><option value="inactive">Inactive</option></select>
+                    <div class="col-md-6"><label class="form-label">Doctor *</label>
+                        <select class="form-select" name="doctor_id" id="m_doctor" required>
+                            <?= $doctorOptions ?>
+                        </select>
                     </div>
-                    <div class="col-12"><label class="form-label">Address</label><textarea class="form-control" name="address" id="d_address" rows="2"></textarea></div>
+                    <div class="col-md-6"><label class="form-label">Diagnosis</label><input type="text" class="form-control" name="diagnosis" id="m_diagnosis"></div>
+                    <div class="col-md-6"><label class="form-label">Allergies</label><input type="text" class="form-control" name="allergies" id="m_allergies" placeholder="e.g. Penicillin"></div>
+                    <div class="col-md-6"><label class="form-label">Previous Diseases</label><input type="text" class="form-control" name="previous_diseases" id="m_previous" placeholder="e.g. Hypertension"></div>
+                    <div class="col-md-6"></div>
+                    <div class="col-12"><label class="form-label">Symptoms</label><textarea class="form-control" name="symptoms" id="m_symptoms" rows="2"></textarea></div>
+                    <div class="col-12"><label class="form-label">Treatment</label><textarea class="form-control" name="treatment" id="m_treatment" rows="2"></textarea></div>
+                    <div class="col-12"><label class="form-label">Examination Notes</label><textarea class="form-control" name="examination_notes" id="m_examination" rows="2"></textarea></div>
                 </div></div>
-                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary"><i class="fas fa-save me-2"></i>Save Doctor</button></div>
-                <datalist id="specList"><?php foreach (['Cardiology','Orthopedics','Pediatrics','Neurology','Dermatology','General Medicine','ENT','Ophthalmology','Gynecology','Psychiatry'] as $s): ?><option value="<?= $s ?>"><?php endforeach; ?></datalist>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary"><i class="fas fa-save me-2"></i>Save Record</button></div>
             </form>
         </div>
     </div>
 </div>
 
 <script>
-function resetDoctorModal(){document.getElementById('d_title').innerHTML='<i class="fas fa-user-doctor me-2 text-primary"></i>Add Doctor';['d_id','d_name','d_qualification','d_specialization','d_department','d_phone','d_email','d_address'].forEach(function(i){document.getElementById(i).value='';});document.getElementById('d_availability').value='available';document.getElementById('d_status').value='active';}
-function fillDoctorModal(b){document.getElementById('d_title').innerHTML='<i class="fas fa-pen me-2 text-primary"></i>Edit Doctor';document.getElementById('d_id').value=b.dataset.id;document.getElementById('d_name').value=b.dataset.name;document.getElementById('d_qualification').value=b.dataset.qualification;document.getElementById('d_specialization').value=b.dataset.specialization;document.getElementById('d_department').value=b.dataset.department;document.getElementById('d_phone').value=b.dataset.phone;document.getElementById('d_email').value=b.dataset.email;document.getElementById('d_address').value=b.dataset.address;document.getElementById('d_availability').value=b.dataset.availability;document.getElementById('d_status').value=b.dataset.status;}
+function resetMrModal(){document.getElementById('m_title').innerHTML='<i class="fas fa-file-medical me-2 text-primary"></i>Add Medical Record';document.getElementById('m_id').value='';document.getElementById('m_patient').value='';document.getElementById('m_doctor').value='<?= $currentDoctorId ?: '' ?>';['m_diagnosis','m_allergies','m_previous','m_symptoms','m_treatment','m_examination'].forEach(function(i){document.getElementById(i).value='';});}
+function fillMrModal(b){document.getElementById('m_title').innerHTML='<i class="fas fa-pen me-2 text-primary"></i>Edit Medical Record';document.getElementById('m_id').value=b.dataset.id;document.getElementById('m_patient').value=b.dataset.patient;document.getElementById('m_doctor').value=b.dataset.doctor;document.getElementById('m_diagnosis').value=b.dataset.diagnosis;document.getElementById('m_symptoms').value=b.dataset.symptoms;document.getElementById('m_treatment').value=b.dataset.treatment;document.getElementById('m_allergies').value=b.dataset.allergies;document.getElementById('m_previous').value=b.dataset.previous;document.getElementById('m_examination').value=b.dataset.examination;}
 </script>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>
