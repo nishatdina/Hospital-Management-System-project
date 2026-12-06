@@ -2,36 +2,47 @@
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') { redirect(BASE_URL . '/modules/medical_records/index.php'); }
-if (!verifyCsrf()) { flash('error', 'Invalid session token.'); redirect(BASE_URL . '/modules/medical_records/index.php'); }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    redirect(BASE_URL . '/modules/patients/index.php');
+}
 
 $id = (int) ($_POST['id'] ?? 0);
-enforceAccess('medical_records', $id ? 'edit' : 'create');
+enforceAccess('patients', $id ? 'edit' : 'create');
 
-$patientId = (int) ($_POST['patient_id'] ?? 0);
-$doctorId = (int) ($_POST['doctor_id'] ?? 0);
-if ($patientId <= 0 || $doctorId <= 0) { flash('error', 'Patient and doctor are required.'); redirect(BASE_URL . '/modules/medical_records/index.php'); }
+if (!verifyCsrf()) {
+    flash('error', 'Invalid session token. Please try again.');
+    redirect(BASE_URL . '/modules/patients/index.php');
+}
 
-$data = [
-    ':p'=>$patientId, ':d'=>$doctorId, ':dg'=>clean($_POST['diagnosis']??''),
-    ':sy'=>clean($_POST['symptoms']??''), ':tr'=>clean($_POST['treatment']??''),
-    ':al'=>clean($_POST['allergies']??''), ':pd'=>clean($_POST['previous_diseases']??''),
-    ':ex'=>clean($_POST['examination_notes']??''),
-];
+$name   = clean($_POST['name'] ?? '');
+$phone  = clean($_POST['phone'] ?? '');
+$age    = $_POST['age'] !== '' ? (int) $_POST['age'] : null;
+$gender = clean($_POST['gender'] ?? 'Male');
+$email  = clean($_POST['email'] ?? '');
+$address= clean($_POST['address'] ?? '');
+$blood  = clean($_POST['blood_group'] ?? 'Unknown');
+$emergency = clean($_POST['emergency_contact'] ?? '');
+$notes  = clean($_POST['notes'] ?? '');
+$status = clean($_POST['status'] ?? 'active');
+
+if ($name === '' || $phone === '') {
+    flash('error', 'Name and phone are required.');
+    redirect(BASE_URL . '/modules/patients/index.php');
+}
 
 $pdo = db();
 try {
     if ($id > 0) {
-        $data[':id'] = $id;
-        $stmt = $pdo->prepare("UPDATE medical_records SET patient_id=:p, doctor_id=:d, diagnosis=:dg, symptoms=:sy, treatment=:tr, allergies=:al, previous_diseases=:pd, examination_notes=:ex WHERE id=:id");
-        $stmt->execute($data);
-        flash('success', 'Medical record updated successfully.');
+        $stmt = $pdo->prepare("UPDATE patients SET name=:name, age=:age, gender=:gender, phone=:phone, email=:email, address=:address, blood_group=:blood, emergency_contact=:emergency, notes=:notes, status=:status WHERE id=:id");
+        $stmt->execute([':name'=>$name,':age'=>$age,':gender'=>$gender,':phone'=>$phone,':email'=>$email,':address'=>$address,':blood'=>$blood,':emergency'=>$emergency,':notes'=>$notes,':status'=>$status,':id'=>$id]);
+        flash('success', "Patient '$name' updated successfully.");
     } else {
-        $code = generateCode('medical_records', 'record_code', 'MR', 3);
-        $data[':code'] = $code;
-        $stmt = $pdo->prepare("INSERT INTO medical_records (record_code, patient_id, doctor_id, diagnosis, symptoms, treatment, allergies, previous_diseases, examination_notes) VALUES (:code,:p,:d,:dg,:sy,:tr,:al,:pd,:ex)");
-        $stmt->execute($data);
-        flash('success', "Medical record created with code $code.");
+        $code = generateCode('patients', 'patient_code', 'PAT', 3);
+        $stmt = $pdo->prepare("INSERT INTO patients (patient_code, name, age, gender, phone, email, address, blood_group, emergency_contact, notes, status) VALUES (:code, :name, :age, :gender, :phone, :email, :address, :blood, :emergency, :notes, :status)");
+        $stmt->execute([':code'=>$code,':name'=>$name,':age'=>$age,':gender'=>$gender,':phone'=>$phone,':email'=>$email,':address'=>$address,':blood'=>$blood,':emergency'=>$emergency,':notes'=>$notes,':status'=>$status]);
+        flash('success', "Patient '$name' added with code $code.");
     }
-} catch (PDOException $ex) { flash('error', 'Could not save medical record: ' . $ex->getMessage()); }
-redirect(BASE_URL . '/modules/medical_records/index.php');
+} catch (PDOException $ex) {
+    flash('error', 'Could not save patient: ' . $ex->getMessage());
+}
+redirect(BASE_URL . '/modules/patients/index.php');

@@ -2,19 +2,34 @@
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') { redirect(BASE_URL . '/modules/medical_records/index.php'); }
-enforceAccess('medical_records', 'delete');
-if (!verifyCsrf()) { flash('error', 'Invalid session token.'); redirect(BASE_URL . '/modules/medical_records/index.php'); }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    redirect(BASE_URL . '/modules/patients/index.php');
+}
+enforceAccess('patients', 'delete');
+if (!verifyCsrf()) {
+    flash('error', 'Invalid session token.');
+    redirect(BASE_URL . '/modules/patients/index.php');
+}
 
 $id = (int) ($_GET['id'] ?? 0);
-if ($id <= 0) { flash('error', 'Invalid record.'); redirect(BASE_URL . '/modules/medical_records/index.php'); }
+if ($id <= 0) {
+    flash('error', 'Invalid patient record.');
+    redirect(BASE_URL . '/modules/patients/index.php');
+}
 
 $pdo = db();
-$stmt = $pdo->prepare("SELECT record_code FROM medical_records WHERE id=:id"); $stmt->execute([':id'=>$id]);
-$r = $stmt->fetch();
-if (!$r) { flash('error', 'Record not found.'); redirect(BASE_URL . '/modules/medical_records/index.php'); }
+$stmt = $pdo->prepare("SELECT name FROM patients WHERE id=:id");
+$stmt->execute([':id' => $id]);
+$p = $stmt->fetch();
+if (!$p) {
+    flash('error', 'Patient not found.');
+    redirect(BASE_URL . '/modules/patients/index.php');
+}
 try {
-    $pdo->prepare("DELETE FROM medical_records WHERE id=:id")->execute([':id'=>$id]);
-    flash('success', "Medical record {$r['record_code']} deleted.");
-} catch (PDOException $ex) { flash('error', 'Could not delete record.'); }
-redirect(BASE_URL . '/modules/medical_records/index.php');
+    $del = $pdo->prepare("DELETE FROM patients WHERE id=:id");
+    $del->execute([':id' => $id]);
+    flash('success', "Patient '{$p['name']}' deleted successfully.");
+} catch (PDOException $ex) {
+    flash('error', 'Could not delete patient (related records may exist).');
+}
+redirect(BASE_URL . '/modules/patients/index.php');
