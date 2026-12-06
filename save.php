@@ -2,59 +2,55 @@
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') { redirect(BASE_URL . '/modules/appointments/index.php'); }
-if (!verifyCsrf()) { flash('error', 'Invalid session token.'); redirect(BASE_URL . '/modules/appointments/index.php'); }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') { redirect(BASE_URL . '/modules/billing/index.php'); }
+if (!verifyCsrf()) { flash('error', 'Invalid session token.'); redirect(BASE_URL . '/modules/billing/index.php'); }
 
-$pdo = db();
-$mode = clean($_GET['mode'] ?? '');
-
-// Quick status update
-if ($mode === 'status') {
-    enforceAccess('appointments', 'edit');
-    $id = (int) ($_POST['id'] ?? 0);
-    $status = clean($_POST['status'] ?? 'pending');
-    if (!in_array($status, ['pending','confirmed','completed','cancelled'], true)) { $status = 'pending'; }
-    $stmt = $pdo->prepare("UPDATE appointments SET status=:st WHERE id=:id");
-    $stmt->execute([':st'=>$status, ':id'=>$id]);
-    flash('success', "Appointment status updated to " . ucfirst($status) . ".");
-    redirect(BASE_URL . '/modules/appointments/index.php');
-}
-
-enforceAccess('appointments', 'create');
 $id = (int) ($_POST['id'] ?? 0);
-if ($id > 0) { enforceAccess('appointments', 'edit'); }
+enforceAccess('billing', $id ? 'edit' : 'create');
 
 $patientId = (int) ($_POST['patient_id'] ?? 0);
-$doctorId  = (int) ($_POST['doctor_id'] ?? 0);
-$date      = clean($_POST['appointment_date'] ?? '');
-$time      = clean($_POST['appointment_time'] ?? '');
-$status    = clean($_POST['status'] ?? 'pending');
-$reason    = clean($_POST['reason'] ?? '');
+$appointmentId = (int) ($_POST['appointment_id'] ?? 0);
+if ($patientId <= 0) { flash('error', 'Patient is required.'); redirect(BASE_URL . '/modules/billing/index.php'); }
 
-if ($patientId <= 0 || $doctorId <= 0 || $date === '' || $time === '') {
-    flash('error', 'Patient, doctor, date and time are required.');
-    redirect(BASE_URL . '/modules/appointments/index.php');
-}
-if (!in_array($status, ['pending','confirmed','completed','cancelled'], true)) { $status = 'pending'; }
+$consultation = (float) ($_POST['consultation_fee'] ?? 0);
+$treatment    = (float) ($_POST['treatment_charges'] ?? 0);
+$medicine     = (float) ($_POST['medicine_charges'] ?? 0);
+$discount     = (float) ($_POST['discount'] ?? 0);
+$notes        = clean($_POST['notes'] ?? '');
+$chosenStatus = clean($_POST['payment_status'] ?? 'unpaid');
+if (!in_array($chosenStatus, ['paid','unpaid','partial'], true)) { $chosenStatus = 'unpaid'; }
 
-// Prevent duplicate doctor slot (non-cancelled, different id)
-$dup = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE doctor_id=:d AND appointment_date=:dt AND appointment_time=:tm AND status<>'cancelled' AND id<>:id");
-$dup->execute([':d'=>$doctorId, ':dt'=>$date, ':tm'=>$time, ':id'=>$id]);
-if ((int) $dup->fetchColumn() > 0) {
-    flash('error', "Doctor already has a non-cancelled appointment at $date $time. Choose another slot.");
-    redirect(BASE_URL . '/modules/appointments/index.php');
-}
+$total = $consultation + $treatment + $medicine;
+$final = max(0, $total - $discount);
 
+$paidAmount = (float) ($_POST['paid_amount'] ?? 0);
+// Derive final payment status
+if ($paidAmount >= $final && $final > 0) { $status = 'paid'; }
+elseif ($paidAmount > 0) { $status = 'partial'; }
+else { $status = $chosenStatus; if ($status === 'paid') { $paidAmount = $final; } }
+
+$pdo = db();
 try {
+    $pdo->beginTransaction();
     if ($id > 0) {
-        $stmt = $pdo->prepare("UPDATE appointments SET patient_id=:p, doctor_id=:d, appointment_date=:dt, appointment_time=:tm, status=:st, reason=:r WHERE id=:id");
-        $stmt->execute([':p'=>$patientId,':d'=>$doctorId,':dt'=>$date,':tm'=>$time,':st'=>$status,':r'=>$reason,':id'=>$id]);
-        flash('success', 'Appointment updated successfully.');
+        $stmt = $pdo->prepare("UPDATE bills SET patient_id=:p, appointment_id=:a, consultation_fee=:c, treatment_charges=:t, medicine_charges=:m, discount=:d, total_amount=:tot, final_amount=:fin, payment_status=:st, notes=:n WHERE id=:id");
+        $stmt->execute([':p'=>$patientId,':a'=>$appointmentId>0?$appointmentId:null,':c'=>$consultation,':t'=>$treatment,':m'=>$medicine,':d'=>$discount,':tot'=>$total,':fin'=>$final,':st'=>$status,':n'=>$notes,':id'=>$id]);
+        $pdo->prepare("DELETE FROM payments WHERE bill_id=:bid")->execute([':bid'=>$id]);
+        flash('success', 'Bill updated successfully.');
     } else {
-        $code = generateCode('appointments', 'appointment_code', 'APT', 3);
-        $stmt = $pdo->prepare("INSERT INTO appointments (appointment_code, patient_id, doctor_id, appointment_date, appointment_time, status, reason) VALUES (:code, :p, :d, :dt, :tm, :st, :r)");
-        $stmt->execute([':code'=>$code,':p'=>$patientId,':d'=>$doctorId,':dt'=>$date,':tm'=>$time,':st'=>$status,':r'=>$reason]);
-        flash('success', "Appointment booked with code $code.");
+        $code = generateCode('bills', 'bill_code', 'BIL', 3);
+        $stmt = $pdo->prepare("INSERT INTO bills (bill_code, patient_id, appointment_id, consultation_fee, treatment_charges, medicine_charges, discount, total_amount, final_amount, payment_status, notes) VALUES (:code,:p,:a,:c,:t,:m,:d,:tot,:fin,:st,:n)");
+        $stmt->execute([':code'=>$code,':p'=>$patientId,':a'=>$appointmentId>0?$appointmentId:null,':c'=>$consultation,':t'=>$treatment,':m'=>$medicine,':d'=>$discount,':tot'=>$total,':fin'=>$final,':st'=>$status,':n'=>$notes]);
+        $id = (int) $pdo->lastInsertId();
+        flash('success', "Bill $code generated successfully.");
     }
-} catch (PDOException $ex) { flash('error', 'Could not save appointment: ' . $ex->getMessage()); }
-redirect(BASE_URL . '/modules/appointments/index.php');
+    if ($paidAmount > 0) {
+        $pay = $pdo->prepare("INSERT INTO payments (bill_id, amount_paid, payment_method, payment_date) VALUES (:bid,:amt,'Cash',CURDATE())");
+        $pay->execute([':bid'=>$id, ':amt'=>$paidAmount]);
+    }
+    $pdo->commit();
+} catch (PDOException $ex) {
+    $pdo->rollBack();
+    flash('error', 'Could not save bill: ' . $ex->getMessage());
+}
+redirect(BASE_URL . '/modules/billing/index.php');
