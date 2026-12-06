@@ -1,137 +1,133 @@
 <?php
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/auth.php';
-requireAccess('billing');
+requireAccess('doctors');
 
 $pdo = db();
 $search = clean($_GET['search'] ?? '');
-$statusFilter = clean($_GET['status'] ?? '');
-$baseUrl = BASE_URL . '/modules/billing/index.php';
+$deptFilter = clean($_GET['department'] ?? '');
+$baseUrl = BASE_URL . '/modules/doctors/index.php';
 
-$where = " WHERE 1=1"; $params = [];
+$where = " WHERE 1=1";
+$params = [];
 if ($search !== '') {
-    $where .= " AND (b.bill_code LIKE :s OR p.name LIKE :s2 OR p.patient_code LIKE :s3)";
-    $params[':s'] = $params[':s2'] = $params[':s3'] = '%' . $search . '%';
+    $where .= " AND (name LIKE :s OR doctor_code LIKE :s2 OR specialization LIKE :s3 OR email LIKE :s4)";
+    $params[':s'] = $params[':s2'] = $params[':s3'] = $params[':s4'] = '%' . $search . '%';
 }
-if ($statusFilter !== '') { $where .= " AND b.payment_status = :st"; $params[':st'] = $statusFilter; }
+if ($deptFilter !== '') { $where .= " AND department = :d"; $params[':d'] = $deptFilter; }
 
-$countStmt = $pdo->prepare("SELECT COUNT(*) FROM bills b JOIN patients p ON p.id=b.patient_id $where");
+$countStmt = $pdo->prepare("SELECT COUNT(*) FROM doctors $where");
 $countStmt->execute($params); $total = (int) $countStmt->fetchColumn();
-$page = max(1, (int) ($_GET['page'] ?? 1)); $paging = paginate($page, 10, $total);
+$page = max(1, (int) ($_GET['page'] ?? 1));
+$paging = paginate($page, 9, $total);
 
-$sql = "SELECT b.*, p.name AS patient_name, p.patient_code FROM bills b JOIN patients p ON p.id=b.patient_id $where ORDER BY b.created_at DESC LIMIT {$paging['limit']} OFFSET {$paging['offset']}";
-$stmt = $pdo->prepare($sql); $stmt->execute($params); $bills = $stmt->fetchAll();
+$sql = "SELECT * FROM doctors $where ORDER BY created_at DESC LIMIT {$paging['limit']} OFFSET {$paging['offset']}";
+$stmt = $pdo->prepare($sql); $stmt->execute($params);
+$doctors = $stmt->fetchAll();
+$departments = $pdo->query("SELECT DISTINCT department FROM doctors WHERE department IS NOT NULL AND department<>'' ORDER BY department")->fetchAll(PDO::FETCH_COLUMN);
 
-$patients = $pdo->query("SELECT id, patient_code, name FROM patients WHERE status='active' ORDER BY name")->fetchAll();
-$appts = $pdo->query("SELECT a.id, a.appointment_code, p.name AS patient_name FROM appointments a JOIN patients p ON p.id=a.patient_id ORDER BY a.appointment_date DESC LIMIT 50")->fetchAll();
+$canEdit = hasAccess('doctors', 'edit');
+$canDelete = hasAccess('doctors', 'delete');
 
-$canEdit = hasAccess('billing', 'edit');
-$canDelete = hasAccess('billing', 'delete');
-
-$pageTitle = 'Billing Management';
-$activeMenu = 'billing';
+$pageTitle = 'Doctor Management';
+$activeMenu = 'doctors';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
     <div></div>
-    <?php if (hasAccess('billing','create')): ?>
-    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#billModal" onclick="resetBillModal()"><i class="fas fa-plus me-2"></i>Generate Bill</button>
+    <?php if (hasAccess('doctors','create')): ?>
+    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#doctorModal" onclick="resetDoctorModal()"><i class="fas fa-plus me-2"></i>Add Doctor</button>
     <?php endif; ?>
 </div>
 
 <form class="filter-bar" method="get" action="<?= $baseUrl ?>">
-    <div class="search-box"><i class="fas fa-magnifying-glass"></i><input type="text" class="form-control" name="search" value="<?= e($search) ?>" placeholder="Search bill code, patient..."></div>
-    <select class="form-select" name="status" style="max-width:160px;">
-        <option value="">All Statuses</option>
-        <?php foreach (['paid','unpaid','partial'] as $s): ?><option value="<?= $s ?>" <?= $statusFilter===$s?'selected':'' ?>><?= ucfirst($s) ?></option><?php endforeach; ?>
+    <div class="search-box"><i class="fas fa-magnifying-glass"></i><input type="text" class="form-control" name="search" value="<?= e($search) ?>" placeholder="Search name, code, specialization..."></div>
+    <select class="form-select" name="department" style="max-width:190px;">
+        <option value="">All Departments</option>
+        <?php foreach ($departments as $d): ?><option value="<?= e($d) ?>" <?= $deptFilter === $d ? 'selected' : '' ?>><?= e($d) ?></option><?php endforeach; ?>
     </select>
     <button class="btn btn-soft" type="submit"><i class="fas fa-filter me-1"></i>Filter</button>
-    <?php if ($search||$statusFilter): ?><a href="<?= $baseUrl ?>" class="btn btn-light"><i class="fas fa-rotate me-1"></i>Reset</a><?php endif; ?>
-    <span class="ms-auto text-muted small"><?= $total ?> bill(s)</span>
+    <?php if ($search || $deptFilter): ?><a href="<?= $baseUrl ?>" class="btn btn-light"><i class="fas fa-rotate me-1"></i>Reset</a><?php endif; ?>
+    <span class="ms-auto text-muted small"><?= $total ?> doctor(s) found</span>
 </form>
 
-<div class="card table-card fade-in"><div class="card-body p-0">
-    <div class="table-responsive"><table class="table table-hover align-middle mb-0">
-        <thead><tr><th>Bill #</th><th>Patient</th><th>Consultation</th><th>Treatment</th><th>Medicine</th><th>Discount</th><th>Total</th><th>Status</th><th>Date</th><th class="text-end">Actions</th></tr></thead>
-        <tbody>
-        <?php if ($bills): foreach ($bills as $b): ?>
-            <tr>
-                <td><span class="fw-semibold text-primary"><?= e($b['bill_code']) ?></span></td>
-                <td><?= e($b['patient_name']) ?><br><small class="text-muted"><?= e($b['patient_code']) ?></small></td>
-                <td><?= formatMoney($b['consultation_fee']) ?></td>
-                <td><?= formatMoney($b['treatment_charges']) ?></td>
-                <td><?= formatMoney($b['medicine_charges']) ?></td>
-                <td>-<?= formatMoney($b['discount']) ?></td>
-                <td><strong><?= formatMoney($b['final_amount']) ?></strong></td>
-                <td><?= paymentStatusBadge($b['payment_status']) ?></td>
-                <td><?= formatDate($b['created_at']) ?></td>
-                <td class="text-end">
-                    <a href="<?= BASE_URL ?>/modules/billing/view.php?id=<?= $b['id'] ?>" class="btn btn-action btn-icon" title="View / Print Invoice"><i class="fas fa-receipt"></i></a>
+<div class="row g-3">
+<?php if ($doctors): foreach ($doctors as $d): ?>
+    <div class="col-md-6 col-xl-4">
+        <div class="card h-100 fade-in">
+            <div class="card-body">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="rounded-circle flex-shrink-0" style="width:54px;height:54px;background:linear-gradient(135deg,#2dd4bf,#17c3b2);color:#fff;display:grid;place-items:center;font-size:1.2rem;font-weight:700;"><?= strtoupper(substr($d['name'],0,1)) ?></div>
+                    <div class="flex-grow-1 min-w-0">
+                        <h5 class="mb-0 fw-bold text-truncate"><?= e($d['name']) ?></h5>
+                        <small class="text-muted"><?= e($d['qualification']) ?></small>
+                        <div class="mt-1"><?= availabilityBadge($d['availability']) ?></div>
+                    </div>
+                </div>
+                <hr>
+                <div class="small">
+                    <div class="d-flex mb-1"><i class="fas fa-stethoscope me-2 text-muted w-4"></i><span><?= e($d['specialization']) ?></span></div>
+                    <div class="d-flex mb-1"><i class="fas fa-hospital me-2 text-muted w-4"></i><span><?= e($d['department']) ?></span></div>
+                    <div class="d-flex mb-1"><i class="fas fa-phone me-2 text-muted w-4"></i><span><?= e($d['phone']) ?></span></div>
+                    <div class="d-flex"><i class="fas fa-envelope me-2 text-muted w-4"></i><span class="text-truncate"><?= e($d['email']) ?></span></div>
+                </div>
+            </div>
+            <div class="card-footer bg-transparent d-flex justify-content-between">
+                <a href="<?= BASE_URL ?>/modules/doctors/view.php?id=<?= $d['id'] ?>" class="btn btn-soft btn-sm"><i class="fas fa-eye me-1"></i>View</a>
+                <div>
                     <?php if ($canEdit): ?>
-                    <button class="btn btn-action btn-icon" title="Edit" data-bs-toggle="modal" data-bs-target="#billModal"
-                        data-id="<?= $b['id'] ?>" data-patient="<?= e($b['patient_id']) ?>" data-appt="<?= e($b['appointment_id']) ?>"
-                        data-consultation="<?= e($b['consultation_fee']) ?>" data-treatment="<?= e($b['treatment_charges']) ?>"
-                        data-medicine="<?= e($b['medicine_charges']) ?>" data-discount="<?= e($b['discount']) ?>"
-                        data-final="<?= e($b['final_amount']) ?>" data-status="<?= e($b['payment_status']) ?>" data-notes="<?= e($b['notes']) ?>" onclick="fillBillModal(this)"><i class="fas fa-pen"></i></button>
+                    <button class="btn btn-action btn-icon" title="Edit" data-bs-toggle="modal" data-bs-target="#doctorModal"
+                        data-id="<?= $d['id'] ?>" data-name="<?= e($d['name']) ?>" data-qualification="<?= e($d['qualification']) ?>"
+                        data-specialization="<?= e($d['specialization']) ?>" data-department="<?= e($d['department']) ?>"
+                        data-phone="<?= e($d['phone']) ?>" data-email="<?= e($d['email']) ?>" data-address="<?= e($d['address']) ?>"
+                        data-availability="<?= e($d['availability']) ?>" data-status="<?= e($d['status']) ?>" onclick="fillDoctorModal(this)"><i class="fas fa-pen"></i></button>
                     <?php endif; ?>
                     <?php if ($canDelete): ?>
-                    <button class="btn btn-action btn-icon danger" title="Delete" data-delete-url="<?= BASE_URL ?>/modules/billing/delete.php?id=<?= $b['id'] ?>" data-delete-name="<?= e($b['bill_code']) ?>"><i class="fas fa-trash"></i></button>
+                    <button class="btn btn-action btn-icon danger" title="Delete" data-delete-url="<?= BASE_URL ?>/modules/doctors/delete.php?id=<?= $d['id'] ?>" data-delete-name="<?= e($d['name']) ?>"><i class="fas fa-trash"></i></button>
                     <?php endif; ?>
-                </td>
-            </tr>
-        <?php endforeach; else: ?>
-            <tr><td colspan="10" class="empty-state"><i class="fas fa-file-invoice-dollar d-block mb-2" style="font-size:2.4rem"></i>No bills found.</td></tr>
-        <?php endif; ?>
-        </tbody>
-    </table></div>
-</div></div>
-<div class="mt-3"><?= paginationLinks($paging, $baseUrl . '?' . http_build_query(['search'=>$search,'status'=>$statusFilter])) ?></div>
+                </div>
+            </div>
+        </div>
+    </div>
+<?php endforeach; else: ?>
+    <div class="col-12"><div class="card"><div class="card-body empty-state"><i class="fas fa-user-doctor d-block mb-2" style="font-size:2.4rem"></i>No doctors found.</div></div></div>
+<?php endif; ?>
+</div>
+<div class="mt-3"><?= paginationLinks($paging, $baseUrl . '?search=' . urlencode($search) . '&department=' . urlencode($deptFilter)) ?></div>
 
-<div class="modal fade" id="billModal" tabindex="-1">
+<div class="modal fade" id="doctorModal" tabindex="-1">
     <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
-            <form method="post" action="<?= BASE_URL ?>/modules/billing/save.php">
+            <form method="post" action="<?= BASE_URL ?>/modules/doctors/save.php">
                 <?= csrfField() ?>
-                <input type="hidden" name="id" id="b_id">
-                <div class="modal-header"><h5 class="modal-title" id="b_title"><i class="fas fa-file-invoice-dollar me-2 text-primary"></i>Generate Bill</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+                <input type="hidden" name="id" id="d_id">
+                <div class="modal-header"><h5 class="modal-title" id="d_title"><i class="fas fa-user-doctor me-2 text-primary"></i>Add Doctor</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
                 <div class="modal-body"><div class="row g-3">
-                    <div class="col-md-6"><label class="form-label">Patient *</label>
-                        <select class="form-select" name="patient_id" id="b_patient" required>
-                            <option value="">Select patient...</option>
-                            <?php foreach ($patients as $p): ?><option value="<?= $p['id'] ?>"><?= e($p['patient_code'].' - '.$p['name']) ?></option><?php endforeach; ?>
+                    <div class="col-md-6"><label class="form-label">Full Name *</label><input type="text" class="form-control" name="name" id="d_name" required></div>
+                    <div class="col-md-6"><label class="form-label">Qualification</label><input type="text" class="form-control" name="qualification" id="d_qualification" placeholder="MBBS, MD..."></div>
+                    <div class="col-md-6"><label class="form-label">Specialization</label><input type="text" class="form-control" name="specialization" id="d_specialization" list="specList" placeholder="Cardiology"></div>
+                    <div class="col-md-6"><label class="form-label">Department</label><input type="text" class="form-control" name="department" id="d_department" placeholder="Cardiology"></div>
+                    <div class="col-md-6"><label class="form-label">Phone *</label><input type="text" class="form-control" name="phone" id="d_phone" required></div>
+                    <div class="col-md-6"><label class="form-label">Email</label><input type="email" class="form-control" name="email" id="d_email"></div>
+                    <div class="col-md-6"><label class="form-label">Availability</label>
+                        <select class="form-select" name="availability" id="d_availability">
+                            <option value="available">Available</option><option value="unavailable">Unavailable</option><option value="on_leave">On Leave</option>
                         </select>
                     </div>
-                    <div class="col-md-6"><label class="form-label">Appointment</label>
-                        <select class="form-select" name="appointment_id" id="b_appt"><option value="">None</option>
-                            <?php foreach ($appts as $a): ?><option value="<?= $a['id'] ?>"><?= e($a['appointment_code'].' - '.$a['patient_name']) ?></option><?php endforeach; ?>
-                        </select>
+                    <div class="col-md-6"><label class="form-label">Status</label>
+                        <select class="form-select" name="status" id="d_status"><option value="active">Active</option><option value="inactive">Inactive</option></select>
                     </div>
-                    <div class="col-md-3"><label class="form-label">Consultation Fee</label><div class="input-group"><span class="input-group-text">$</span><input type="number" step="0.01" min="0" class="form-control" name="consultation_fee" id="consultation_fee" value="0" oninput="recalcBill()"></div></div>
-                    <div class="col-md-3"><label class="form-label">Treatment Charges</label><div class="input-group"><span class="input-group-text">$</span><input type="number" step="0.01" min="0" class="form-control" name="treatment_charges" id="treatment_charges" value="0" oninput="recalcBill()"></div></div>
-                    <div class="col-md-3"><label class="form-label">Medicine Charges</label><div class="input-group"><span class="input-group-text">$</span><input type="number" step="0.01" min="0" class="form-control" name="medicine_charges" id="medicine_charges" value="0" oninput="recalcBill()"></div></div>
-                    <div class="col-md-3"><label class="form-label">Discount</label><div class="input-group"><span class="input-group-text">$</span><input type="number" step="0.01" min="0" class="form-control" name="discount" id="discount" value="0" oninput="recalcBill()"></div></div>
-                    <div class="col-md-6"><label class="form-label">Payment Status</label>
-                        <select class="form-select" name="payment_status" id="b_status">
-                            <?php foreach (['unpaid','partial','paid'] as $s): ?><option value="<?= $s ?>"><?= ucfirst($s) ?></option><?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="col-md-6"><label class="form-label">Amount Paid</label><div class="input-group"><span class="input-group-text">$</span><input type="number" step="0.01" min="0" class="form-control" name="paid_amount" id="paid_amount" value="0"></div></div>
-                    <div class="col-12"><label class="form-label">Notes</label><input type="text" class="form-control" name="notes" id="b_notes"></div>
-                </div>
-                <input type="hidden" name="total_amount" id="total_amount" value="0">
-                <input type="hidden" name="final_amount" id="final_amount" value="0">
-            </div>
-            <div class="modal-footer d-flex justify-content-between align-items-center">
-                <div class="text-end"><span class="text-muted small me-2">Payable:</span><span class="h4 fw-bold text-success mb-0" id="billSummary">$0.00</span></div>
-                <div><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary ms-2"><i class="fas fa-save me-2"></i>Save Bill</button></div>
-            </div>
+                    <div class="col-12"><label class="form-label">Address</label><textarea class="form-control" name="address" id="d_address" rows="2"></textarea></div>
+                </div></div>
+                <div class="modal-footer"><button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button><button type="submit" class="btn btn-primary"><i class="fas fa-save me-2"></i>Save Doctor</button></div>
+                <datalist id="specList"><?php foreach (['Cardiology','Orthopedics','Pediatrics','Neurology','Dermatology','General Medicine','ENT','Ophthalmology','Gynecology','Psychiatry'] as $s): ?><option value="<?= $s ?>"><?php endforeach; ?></datalist>
             </form>
         </div>
     </div>
 </div>
 
 <script>
-function resetBillModal(){document.getElementById('b_title').innerHTML='<i class="fas fa-file-invoice-dollar me-2 text-primary"></i>Generate Bill';document.getElementById('b_id').value='';document.getElementById('b_patient').value='';document.getElementById('b_appt').value='';document.getElementById('consultation_fee').value=0;document.getElementById('treatment_charges').value=0;document.getElementById('medicine_charges').value=0;document.getElementById('discount').value=0;document.getElementById('b_status').value='unpaid';document.getElementById('paid_amount').value=0;document.getElementById('b_notes').value='';recalcBill();}
-function fillBillModal(b){document.getElementById('b_title').innerHTML='<i class="fas fa-pen me-2 text-primary"></i>Edit Bill';document.getElementById('b_id').value=b.dataset.id;document.getElementById('b_patient').value=b.dataset.patient;document.getElementById('b_appt').value=b.dataset.appt;document.getElementById('consultation_fee').value=b.dataset.consultation;document.getElementById('treatment_charges').value=b.dataset.treatment;document.getElementById('medicine_charges').value=b.dataset.medicine;document.getElementById('discount').value=b.dataset.discount;document.getElementById('b_status').value=b.dataset.status;document.getElementById('paid_amount').value=b.dataset.final||0;document.getElementById('b_notes').value=b.dataset.notes;recalcBill();}
+function resetDoctorModal(){document.getElementById('d_title').innerHTML='<i class="fas fa-user-doctor me-2 text-primary"></i>Add Doctor';['d_id','d_name','d_qualification','d_specialization','d_department','d_phone','d_email','d_address'].forEach(function(i){document.getElementById(i).value='';});document.getElementById('d_availability').value='available';document.getElementById('d_status').value='active';}
+function fillDoctorModal(b){document.getElementById('d_title').innerHTML='<i class="fas fa-pen me-2 text-primary"></i>Edit Doctor';document.getElementById('d_id').value=b.dataset.id;document.getElementById('d_name').value=b.dataset.name;document.getElementById('d_qualification').value=b.dataset.qualification;document.getElementById('d_specialization').value=b.dataset.specialization;document.getElementById('d_department').value=b.dataset.department;document.getElementById('d_phone').value=b.dataset.phone;document.getElementById('d_email').value=b.dataset.email;document.getElementById('d_address').value=b.dataset.address;document.getElementById('d_availability').value=b.dataset.availability;document.getElementById('d_status').value=b.dataset.status;}
 </script>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>
